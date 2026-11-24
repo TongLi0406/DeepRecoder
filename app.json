@@ -37,7 +37,8 @@
       "expo-sharing",
       "expo-audio",
       "expo-font",
-      "./plugins/withCoreLibraryDesugaring"
+      "./plugins/withCoreLibraryDesugaring",
+      "./plugins/withCleartextTraffic"
     ],
     "extra": {
       "eas": {

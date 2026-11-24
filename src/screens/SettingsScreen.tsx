@@ -7,16 +7,19 @@ import {
   TouchableOpacity,
   ScrollView,
   ActivityIndicator,
+  Linking,
 } from "react-native";
-import { getApiKey, saveApiKey, deleteApiKey, testConnection, getModelConfig, saveModelConfig, type ModelConfig } from "../services/api";
+import { getApiKey, saveApiKey, deleteApiKey, testConnection, getModelConfig, saveModelConfig, isLocalModelEndpoint, type ModelConfig } from "../services/api";
 import {
   getSiliconFlowKey,
   saveSiliconFlowKey,
   deleteSiliconFlowKey,
   testSiliconFlowConnection,
 } from "../services/embedding";
-import { Eye, EyeOff, PlugZap, Save, Trash2 } from "lucide-react-native";
+import { ExternalLink, Eye, EyeOff, PlugZap, Save, Trash2 } from "lucide-react-native";
 import { colors, fonts, IconButton, PageEntrance, ScreenHeader, uiStyles } from "../ui";
+
+const MODEL_ACCESS_PANEL_URL = "https://37liesdnnowkp05s848.traesite.cn";
 
 export default function SettingsScreen() {
   const [apiKey, setApiKey] = useState("");
@@ -52,9 +55,11 @@ export default function SettingsScreen() {
     });
   }, []);
 
+  const localEndpoint = !!model && isLocalModelEndpoint(model.endpoint);
+
   const handleSave = useCallback(async () => {
     if (!apiKey.trim()) {
-      setFeedback("请输入 API 密钥。");
+      setFeedback(localEndpoint ? "内网模型接口无需 API 密钥。" : "请输入 API 密钥。");
       return;
     }
     try {
@@ -63,7 +68,7 @@ export default function SettingsScreen() {
       setStatus("unknown");
       setFeedback("模型 API 密钥已保存在本机。");
     } catch { setFeedback("无法保存模型 API 密钥。"); }
-  }, [apiKey]);
+  }, [apiKey, localEndpoint]);
 
   const handleTest = useCallback(async () => {
     if (modelDirty) return;
@@ -131,8 +136,8 @@ export default function SettingsScreen() {
     <ScrollView style={styles.container} contentContainerStyle={styles.content}>
       <Text style={styles.sectionTitle}>模型</Text>
       {model && <>
-        <Text style={styles.aboutText}>HTTPS 接口地址</Text>
-        <TextInput accessibilityLabel="HTTPS 接口地址" style={styles.input} value={model.endpoint} autoCapitalize="none" autoCorrect={false} keyboardType="url"
+        <Text style={styles.aboutText}>模型接口地址（HTTPS，或内网/组网 HTTP）</Text>
+        <TextInput accessibilityLabel="模型接口地址" style={styles.input} value={model.endpoint} autoCapitalize="none" autoCorrect={false} keyboardType="url"
           onChangeText={endpoint => { setModel({ ...model, endpoint }); setModelDirty(true); }} />
         <Text style={styles.aboutText}>模型名称</Text>
         <TextInput accessibilityLabel="模型名称" style={styles.input} value={model.model} autoCapitalize="none" autoCorrect={false}
@@ -160,10 +165,28 @@ export default function SettingsScreen() {
         }} /></View>
       </>}
 
+      <Text style={styles.sectionTitle}>模型接入面板</Text>
+      <Text style={styles.sectionDesc}>
+        在浏览器中打开接入面板，检查本地模型端点是否连通，并用相同参数做对话测试。
+        面板配置只保存在浏览器，不与应用共享，检测通过后仍在此页保存配置。
+      </Text>
+      <TouchableOpacity
+        style={styles.panelButton}
+        accessibilityRole="link"
+        accessibilityLabel="打开模型接入面板"
+        onPress={() => {
+          Linking.openURL(MODEL_ACCESS_PANEL_URL).catch(() => setFeedback("无法打开模型接入面板。"));
+        }}
+      >
+        <ExternalLink size={18} color={colors.accent} />
+        <Text style={styles.panelButtonText}>打开模型接入面板</Text>
+      </TouchableOpacity>
+      <Text style={[styles.aboutText, { marginBottom: 24 }]}>{MODEL_ACCESS_PANEL_URL}</Text>
+
       <Text style={styles.sectionTitle}>API 密钥</Text>
       <Text style={styles.sectionDesc}>
         填入你的 DeepSeek 或 Qwen API 密钥。密钥只保存在本机，
-        仅在请求时发送到你配置的模型接口。
+        仅在请求时发送到你配置的模型接口。连接局域网或 Tailscale 内网自建模型时可留空。
       </Text>
 
       <View style={styles.inputRow}>
@@ -340,6 +363,14 @@ const styles = StyleSheet.create({
   },
   testButtonDisabled: { opacity: 0.5 },
   testButtonText: { color: colors.accent, fontSize: 13, fontFamily: fonts.strong },
+  panelButton: {
+    alignSelf: "flex-start",
+    flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 8,
+    borderWidth: 1, borderColor: colors.line, borderRadius: 8,
+    paddingVertical: 12, paddingHorizontal: 14, minHeight: 44,
+    marginBottom: 6,
+  },
+  panelButtonText: { color: colors.accent, fontSize: 13, fontFamily: fonts.strong },
   deleteButton: { alignItems: "center", paddingVertical: 8, marginBottom: 24 },
   deleteButtonText: { color: "#C5221F", fontSize: 14 },
   aboutText: { fontSize: 12, fontFamily: fonts.body, color: colors.muted, lineHeight: 21 },

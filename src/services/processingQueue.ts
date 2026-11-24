@@ -102,13 +102,13 @@ async function runPipeline(sessionId: string): Promise<void> {
     }
     if (!session?.summary || !session.transcript) throw new Error("已保存的总结不可用");
     const summaryInput = JSON.stringify(session.summary);
-    if (!await getProcessingCheckpoint(sessionId, "index-summary-v2", summaryInput)) {
+    if (!await getProcessingCheckpoint(sessionId, "index-summary-v3", summaryInput)) {
       await updateSessionPhase(sessionId, "indexing");
       notify();
       const { indexSessionSummaries } = await import("./vectorStore");
       await indexSessionSummaries(sessionId, session.summary, signal);
       checkAbort(signal);
-      await saveProcessingCheckpoint(sessionId, "index-summary-v2", summaryInput, "done");
+      await saveProcessingCheckpoint(sessionId, "index-summary-v3", summaryInput, "done");
       const { getLastEmbeddingMethod } = await import("./embedding");
       const method = getLastEmbeddingMethod();
       if (method) await updateSessionEmbeddingMethod(sessionId, method);

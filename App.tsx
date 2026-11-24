@@ -63,6 +63,9 @@ export default function App() {
       // Resume any stuck processing tasks (STT/LLM)
       resumeStuckTasks().catch(() => {});
 
+      // Backfill vector index for sessions processed before the keyPoints fix
+      import("./src/services/vectorStore").then(m => m.backfillSessionIndexes()).catch(() => {});
+
       // Attempt to drain any pending offline jobs
       drainQueue().catch(() => {});
 

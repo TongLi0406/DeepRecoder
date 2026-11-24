@@ -56,3 +56,8 @@ modules/*/android/build/
 # Large model files (keep only tiny)
 assets/models/ggml-base.bin
 assets/models/wget-log
+
+# 本地模型与隧道工具（体积大，不入库）
+/cloudflared/
+/llamacpp/
+*.7z

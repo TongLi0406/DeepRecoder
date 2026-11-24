@@ -53,6 +53,12 @@ export interface DiaryTimelineItem {
   sourceSegmentIds: string[];
 }
 
+export interface DiaryInteractionItem {
+  counterpart: string;
+  summary: string;
+  sourceSegmentIds: string[];
+}
+
 export interface DiaryTopicItem {
   topic: string;
   details: string;
@@ -72,6 +78,11 @@ export interface DiaryUnresolvedItem {
 }
 
 export interface DailyDiaryContent {
+  // 第一人称日记正文，优先展示
+  narrative: string;
+  // 与其他人发生互动时记录的对象与内容
+  interactions: DiaryInteractionItem[];
+  // 旧版本的中性摘要，仅为兼容历史数据保留
   summaryNeutral: string;
   timeline: DiaryTimelineItem[];
   topics: DiaryTopicItem[];

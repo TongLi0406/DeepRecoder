@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="light" />
+  <meta name="description" content="DeepRecoder 模型接入面板：配置本地 llama.cpp / Ollama / LM Studio 模型端点，并在浏览器中直接验证连通性与流式输出。" />
+  <title>DeepRecoder · 模型接入</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23276654'/%3E%3Cpath d='M9 11h8a6 6 0 0 1 0 12H9z' fill='none' stroke='%23FAFCFB' stroke-width='2.4' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <a class="skip-link" href="#config">跳到接入配置</a>
+
+  <header class="topbar">
+    <a class="brand" href="#top" aria-label="DeepRecoder 模型接入">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M6 5h6a7 7 0 0 1 0 14H6z" />
+        </svg>
+      </span>
+      <span class="brand-text">
+        <strong>DeepRecoder</strong>
+        <span>模型接入</span>
+      </span>
+    </a>
+    <div class="topbar-actions">
+      <span class="conn-pill is-idle" id="connBadge">
+        <span class="dot" aria-hidden="true"></span>
+        <span id="connBadgeText">未检测</span>
+      </span>
+      <a class="quiet-link" href="#guide">接入指引</a>
+    </div>
+  </header>
+
+  <main id="top">
+    <section class="hero">
+      <p class="eyebrow">LOCAL MODEL ACCESS</p>
+      <h1>把 DeepRecoder 接到<br />你自己电脑上的模型</h1>
+      <p class="lede">
+        这个面板负责两件事：生成与手机端一致的模型配置，以及在浏览器里直接验证你的本地服务。
+        模型请求由浏览器发往你填写的端点，页面本身不中转、不保存对话。
+      </p>
+      <div class="facts">
+        <div class="fact">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16M12 4v16"/></svg>
+          <span><strong>本机直连</strong>浏览器 → llama.cpp / Ollama / LM Studio</span>
+        </div>
+        <div class="fact">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9 12l2 2 4-4"/></svg>
+          <span><strong>只存本地</strong>配置保存在当前浏览器</span>
+        </div>
+        <div class="fact">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v18M5 8l7-5 7 5M5 16l7 5 7-5"/></svg>
+          <span><strong>两种协议</strong>OpenAI 兼容 / Anthropic 格式</span>
+        </div>
+      </div>
+    </section>
+
+    <div class="layout">
+      <aside class="column-left">
+        <section class="card config-card" id="config" aria-labelledby="configTitle">
+          <header class="card-head">
+            <div>
+              <h2 id="configTitle">接入配置</h2>
+              <p>与 DeepRecoder「设置 → 模型接入」字段一致，可直接对照填写。</p>
+            </div>
+          </header>
+
+          <div class="field">
+            <span class="label">服务预设</span>
+            <div class="chips" id="presetChips" role="group" aria-label="服务预设">
+              <button type="button" class="chip" data-preset="llama">llama.cpp</button>
+              <button type="button" class="chip" data-preset="ollama">Ollama</button>
+              <button type="button" class="chip" data-preset="lmstudio">LM Studio</button>
+              <button type="button" class="chip" data-preset="deepseek">DeepSeek 云端</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label class="label" for="endpoint">模型端点 URL</label>
+            <input id="endpoint" type="url" inputmode="url" autocomplete="off" spellcheck="false"
+              placeholder="http://127.0.0.1:8080/v1/chat/completions" />
+            <p class="hint" id="endpointHint">支持 https，或内网 http：localhost、192.168.x、10.x、172.16–31.x、Tailscale 地址。</p>
+          </div>
+
+          <div class="field">
+            <span class="label" id="formatLabel">API 格式</span>
+            <div class="segmented" role="radiogroup" aria-labelledby="formatLabel">
+              <button type="button" role="radio" aria-checked="true" class="segment is-active" data-format="openai">OpenAI 兼容</button>
+              <button type="button" role="radio" aria-checked="false" class="segment" data-format="anthropic">Anthropic</button>
+            </div>
+            <p class="hint">llama.cpp、Ollama、LM Studio 使用 OpenAI 兼容格式；DeepSeek 官方接口使用 Anthropic 格式。</p>
+          </div>
+
+          <div class="field">
+            <label class="label" for="model">模型名称</label>
+            <div class="input-row">
+              <input id="model" type="text" autocomplete="off" spellcheck="false" list="modelList"
+                placeholder="qwen3:8b" />
+              <button type="button" class="btn ghost compact" id="fetchModelsBtn">拉取列表</button>
+            </div>
+            <datalist id="modelList"></datalist>
+            <p class="hint" id="modelHint">填写服务端已加载的模型 ID；未知时先点「拉取列表」。</p>
+          </div>
+
+          <div class="field-grid">
+            <div class="field">
+              <label class="label" for="contextLimit">上下文窗口</label>
+              <div class="input-suffix">
+                <input id="contextLimit" type="number" min="8192" step="1024" value="32768" />
+                <span>tokens</span>
+              </div>
+              <p class="hint">不能低于 8192。</p>
+            </div>
+            <div class="field">
+              <label class="label" for="apiKey">API 密钥</label>
+              <input id="apiKey" type="password" autocomplete="off" spellcheck="false" placeholder="本地服务通常留空" />
+              <p class="hint">仅随请求发送到上面的端点。</p>
+            </div>
+          </div>
+
+          <div class="endpoint-state" id="endpointState" aria-live="polite">
+            <span class="mini-pill" id="endpointKind">待填写</span>
+            <span id="endpointNote">填写端点后显示连接类型。</span>
+          </div>
+
+          <div class="actions">
+            <button type="button" class="btn primary" id="saveBtn">保存配置</button>
+            <button type="button" class="btn ghost" id="exportBtn">复制为 DeepRecoder 配置</button>
+          </div>
+          <p class="fineprint">配置只写入当前浏览器的 localStorage，不会上传到任何服务器。清除浏览器数据会一起清除。</p>
+        </section>
+
+        <section class="card aside-card" aria-labelledby="exportTitle">
+          <header class="card-head compact-head">
+            <div>
+              <h2 id="exportTitle">导出预览</h2>
+              <p>复制后按顺序填到手机端设置页。</p>
+            </div>
+          </header>
+          <pre class="code-block export-preview" id="exportPreview" tabindex="0">尚未保存配置</pre>
+        </section>
+      </aside>
+
+      <div class="column-right">
+        <section class="card" aria-labelledby="testTitle">
+          <header class="card-head">
+            <div>
+              <h2 id="testTitle">连接检测</h2>
+              <p>依次检查端点格式、模型列表与一次最小对话请求。</p>
+            </div>
+            <div class="card-actions">
+              <button type="button" class="btn ghost compact" id="clearLogBtn">清空</button>
+              <button type="button" class="btn primary compact" id="testBtn">开始检测</button>
+            </div>
+          </header>
+          <div class="summary-strip" id="testSummary" aria-live="polite">
+            <span><em>端点</em><code id="sumEndpoint">—</code></span>
+            <span><em>模型</em><code id="sumModel">—</code></span>
+            <span><em>格式</em><code id="sumFormat">—</code></span>
+          </div>
+          <div class="log" id="testLog" role="log" aria-live="polite" aria-label="检测日志">
+            <p class="log-empty">尚未检测。点击「开始检测」后，这里会逐条显示结果。</p>
+          </div>
+        </section>
+
+        <section class="card chat-card" aria-labelledby="chatTitle">
+          <header class="card-head">
+            <div>
+              <h2 id="chatTitle">对话测试</h2>
+              <p>确认模型能稳定流式返回，再拿同样的参数去手机端配置。</p>
+            </div>
+            <div class="card-actions">
+              <button type="button" class="btn ghost compact" id="clearChatBtn">清空对话</button>
+            </div>
+          </header>
+          <div class="chat-log" id="chatLog" aria-live="polite">
+            <div class="chat-empty" id="chatEmpty">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a8 8 0 0 1-8 8H4l3-3a8 8 0 1 1 14-5z" />
+              </svg>
+              <p>保存配置后发一条消息，例如「用一句话介绍你自己」。</p>
+            </div>
+          </div>
+          <form class="composer" id="chatForm">
+            <label class="sr-only" for="chatInput">消息内容</label>
+            <textarea id="chatInput" rows="2" placeholder="输入消息，Enter 发送，Shift + Enter 换行"></textarea>
+            <div class="composer-bar">
+              <span class="composer-meta" id="composerMeta">未保存配置</span>
+              <div class="composer-actions">
+                <button type="button" class="btn ghost compact" id="stopBtn" hidden>停止</button>
+                <button type="submit" class="btn primary compact" id="sendBtn">发送</button>
+              </div>
+            </div>
+          </form>
+          <p class="fineprint" id="chatFineprint">请求直接发往你填写的端点，本站不记录对话内容。</p>
+        </section>
+
+        <section class="card guide-card" id="guide" aria-labelledby="guideTitle">
+          <header class="card-head">
+            <div>
+              <h2 id="guideTitle">接入指引</h2>
+              <p>三步把电脑变成 DeepRecoder 的模型后端。</p>
+            </div>
+          </header>
+
+          <ol class="steps">
+            <li>
+              <div class="step-num" aria-hidden="true">1</div>
+              <div class="step-body">
+                <h3>在电脑上启动模型服务</h3>
+                <p>以 llama.cpp 为例，监听所有网卡并开启足够上下文：</p>
+                <div class="code-wrap">
+                  <pre class="code-block" id="codeLlama">llama-server -m .\models\Qwen3-8B-Q4_K_M.gguf --host 0.0.0.0 --port 8080 -c 32768 --jinja</pre>
+                  <button type="button" class="copy-btn" data-copy="codeLlama">复制</button>
+                </div>
+                <p>Ollama 需要允许局域网访问与跨域来源：</p>
+                <div class="code-wrap">
+                  <pre class="code-block" id="codeOllama">$env:OLLAMA_HOST = "0.0.0.0"
+$env:OLLAMA_ORIGINS = "*"
+ollama serve</pre>
+                  <button type="button" class="copy-btn" data-copy="codeOllama">复制</button>
+                </div>
+              </div>
+            </li>
+            <li>
+              <div class="step-num" aria-hidden="true">2</div>
+              <div class="step-body">
+                <h3>填写端点并检测</h3>
+                <p>OpenAI 兼容服务的端点通常以 <code>/v1/chat/completions</code> 结尾：</p>
+                <ul class="endpoint-list">
+                  <li><span>llama.cpp</span><code>http://127.0.0.1:8080/v1/chat/completions</code></li>
+                  <li><span>Ollama</span><code>http://127.0.0.1:11434/v1/chat/completions</code></li>
+                  <li><span>LM Studio</span><code>http://127.0.0.1:1234/v1/chat/completions</code></li>
+                </ul>
+                <p>保存后先点「连接检测」，再在「对话测试」里发一条消息。</p>
+              </div>
+            </li>
+            <li>
+              <div class="step-num" aria-hidden="true">3</div>
+              <div class="step-body">
+                <h3>复制到手机端</h3>
+                <p>
+                  手机和电脑在同一 Wi-Fi 时，把 <code>127.0.0.1</code> 换成本机局域网 IP（用 <code>ipconfig</code> 查看）。
+                  不在同一网络时，用 Tailscale 组网并把地址填成电脑的 <code>100.x.x.x</code> 或 <code>*.ts.net</code>。
+                </p>
+                <p>在 DeepRecoder「设置 → 模型接入」中逐项填入端点、模型、格式、上下文；本地服务密钥可留空。</p>
+              </div>
+            </li>
+          </ol>
+
+          <div class="notice">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M12 8v5M12 16h.01" /><circle cx="12" cy="12" r="9" />
+            </svg>
+            <div>
+              <strong>首次访问本机可能被浏览器拦截</strong>
+              <p>页面部署在公网 HTTPS 上，浏览器会弹出「允许访问本地网络」提示，选择允许；若出现 <code>Failed to fetch</code>，优先检查服务是否已启动、是否允许跨域，以及是否被系统防火墙拦截。部分手机浏览器会直接拦截内网 HTTP 地址，此时改用 Tailscale 的 HTTPS 地址接入模型。</p>
+            </div>
+          </div>
+
+          <details class="faq">
+            <summary>为什么电脑不能直接当这个网站的后端？</summary>
+            <p>部署平台只能运行静态文件或云端 Node.js 进程，无法把请求路由进你的家庭网络。所以这里采用「网站只做配置与检测、浏览器直连本地模型」的方式：网站部署在公网，模型仍然跑在你的电脑上。</p>
+          </details>
+          <details class="faq">
+            <summary>手机用局域网地址还连不上怎么办？</summary>
+            <p>确认服务监听的是 <code>0.0.0.0</code> 而不是 <code>127.0.0.1</code>；确认 Windows 防火墙放行对应端口；确认手机与电脑处于同一子网。DeepRecoder 允许内网 HTTP 地址，但公网地址必须是 HTTPS。</p>
+          </details>
+          <details class="faq">
+            <summary>密钥会保存在哪里？</summary>
+            <p>本页面把配置写入当前浏览器的 localStorage。手机端使用 expo-secure-store 保存密钥，Web 端为 localStorage。两端不共享数据，需要分别填写。</p>
+          </details>
+        </section>
+      </div>
+    </div>
+  </main>
+
+  <footer class="footer">
+    <p>DeepRecoder · 模型接入面板</p>
+    <p>模型请求不经过本站服务器</p>
+  </footer>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

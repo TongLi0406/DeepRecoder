@@ -154,6 +154,14 @@ export async function indexSessionSummaries(sessionId: string, summary: any, sig
       items.push({ type: "action_item", text: `${a.content} (${a.assignee ?? ""})` });
     }
   }
+  // 会议/课程模式下关键内容存放在 keyPoints / problems / goals，需一并入索引
+  for (const field of ["keyPoints", "problems", "goals"] as const) {
+    if (Array.isArray(summary[field])) {
+      for (const text of summary[field]) {
+        if (typeof text === "string" && text.trim()) items.push({ type: field, text });
+      }
+    }
+  }
 
   debugLog(`[VectorStore] Indexing ${items.length} items for session ${sessionId.slice(0, 8)}...`);
   let indexed = 0;
@@ -165,6 +173,19 @@ export async function indexSessionSummaries(sessionId: string, summary: any, sig
       indexed++;
   }
   debugLog(`[VectorStore] Indexed ${indexed}/${items.length} items`);
+}
+
+// 补索引：已完成会话若缺少当前版本的索引标记（如新增 keyPoints 入索引），启动时补跑一次
+export async function backfillSessionIndexes(): Promise<void> {
+  const { getAllSessions, getProcessingCheckpoint, saveProcessingCheckpoint } = await import("./storage");
+  const sessions = await getAllSessions();
+  for (const session of sessions) {
+    if (session.phase !== "done" || !session.summary) continue;
+    const input = JSON.stringify(session.summary);
+    if (await getProcessingCheckpoint(session.id, "index-summary-v3", input)) continue;
+    await indexSessionSummaries(session.id, session.summary);
+    await saveProcessingCheckpoint(session.id, "index-summary-v3", input, "done");
+  }
 }
 
 // ─── Keyword Search ───

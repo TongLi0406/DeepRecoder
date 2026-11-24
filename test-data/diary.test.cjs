@@ -387,6 +387,8 @@ function loadDailyGeneration(callLLM, segments) {
 
 function sourcedDiary(sourceId) {
   return JSON.stringify({
+    narrative: '今天讨论了计划，整体还算顺利。',
+    interactions: [],
     summaryNeutral: 'Discussed plans.',
     timeline: [{ timeHint: '', event: 'Discussed plans.', sourceSegmentIds: [sourceId] }],
     topics: [], commitments: [], unresolved: [],
@@ -451,6 +453,8 @@ test('diary screen displays generated content and sources but not stale daily ou
   const day = {
     localDate: '2026-11-03', version: 1, state: 'ready',
     content: {
+      narrative: 'A productive discussion about the schedule.',
+      interactions: [{ counterpart: 'A participant', summary: 'Talked through the delivery schedule.', sourceSegmentIds: ['seg-ui'] }],
       summaryNeutral: 'A productive discussion.',
       timeline: [{ timeHint: '09:00', event: 'Discussed plans.', sourceSegmentIds: ['seg-ui'] }],
       topics: [{ topic: 'Schedule', details: 'Delivery next week.', sourceSegmentIds: ['seg-ui'] }],
@@ -459,8 +463,8 @@ test('diary screen displays generated content and sources but not stale daily ou
       caveat: 'Sources are references, not proof.',
     },
   };
-  const render = () => {
-    const states = [null, [day], day.localDate, [], false, '', false, false];
+  const render = (showDetails = false) => {
+    const states = [null, [day], day.localDate, [], false, '', false, false, showDetails, 0];
     let stateIndex = 0;
     const host = ({ children }) => React.createElement('div', null, children);
     const screen = loadService('../src/screens/DiaryScreen.tsx', {
@@ -476,15 +480,19 @@ test('diary screen displays generated content and sources but not stale daily ou
     });
     return renderToStaticMarkup(React.createElement(screen.default));
   };
-  const html = render();
+  const collapsed = render(false);
+  assert.ok(collapsed.includes('A productive discussion about the schedule.'), 'first-person narrative is the main content');
+  assert.ok(collapsed.includes('Talked through the delivery schedule.'), 'interactions are visible');
+  assert.ok(!collapsed.includes('seg-ui'), 'source IDs stay inside collapsed details');
+  const html = render(true);
   assert.ok(!html.includes('Prepare Models'), 'native setup controls must not clutter the Web diary');
   assert.ok(!html.includes('Start Enrollment'), 'enrollment belongs to settings, not the reading view');
   assert.ok(html.indexOf('Daily Diaries') < html.indexOf('Diary Settings'), 'daily content must precede configuration');
-  for (const text of ['A productive discussion.', 'Discussed plans.', 'Delivery next week.', 'Send draft', 'Friday', 'Confirm venue', 'seg-ui']) {
+  for (const text of ['A productive discussion about the schedule.', 'Discussed plans.', 'Delivery next week.', 'Send draft', 'Friday', 'Confirm venue', 'seg-ui']) {
     assert.ok(html.includes(text), `missing generated content: ${text}`);
   }
   day.state = 'dirty';
-  const stale = render();
-  assert.ok(!stale.includes('A productive discussion.'));
+  const stale = render(true);
+  assert.ok(!stale.includes('A productive discussion about the schedule.'));
   assert.ok(!stale.includes('Discussed plans.'));
 });

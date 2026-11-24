@@ -2,14 +2,14 @@ import { Platform } from "react-native";
 import { debugLog } from "./debug";
 import { assertRequestBudget, checkAbort, DEFAULT_CONTEXT_LIMIT } from "./llmContext";
 
-const API_URL = "https://api.deepseek.com/anthropic/v1/messages";
+const API_URL = "http://192.168.71.44:8081/v1/chat/completions";
 const KEY_STORAGE_KEY = "api_key";
 const KEY_SEEDED_STORAGE_KEY = "api_key_seeded";
 const MODEL_STORAGE_KEY = "llm_model_config";
 
 // 首次启动写入的默认密钥与模型（用户可在设置中修改或删除）
 const DEFAULT_API_KEY = "sk-53c50605ed424977858f5d76bbe3174a";
-const DEFAULT_MODEL = "deepseek-flash";
+const DEFAULT_MODEL = "inkling-2-mini";
 
 // SiliconFlow 免费对话模型白名单，避免误选付费模型导致账户欠费
 const SILICONFLOW_HOSTS = new Set(["api.siliconflow.cn", "api.siliconflow.com"]);
@@ -22,6 +22,24 @@ const SILICONFLOW_FREE_MODELS = new Set([
 function isSiliconFlowEndpoint(endpoint: string): boolean {
   try {
     return SILICONFLOW_HOSTS.has(new URL(endpoint).hostname);
+  } catch {
+    return false;
+  }
+}
+
+// 局域网/组网地址允许使用 HTTP，用于连接电脑上自建的模型服务（llama-server、Ollama 等）。
+// 除家用内网外，也覆盖 Tailscale 的 100.64.0.0/10 地址和 MagicDNS 域名（流量由 WireGuard 加密）。
+export function isLocalModelEndpoint(endpoint: string): boolean {
+  try {
+    const url = new URL(endpoint);
+    if (url.protocol !== "http:") return false;
+    const host = url.hostname.replace(/^\[|\]$/g, "");
+    if (host === "localhost" || host === "::1" || host.endsWith(".local") || host.endsWith(".ts.net")) return true;
+    const parts = host.split(".").map(Number);
+    if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) return false;
+    const [a, b] = parts;
+    return a === 10 || a === 127 || (a === 192 && b === 168) ||
+      (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127);
   } catch {
     return false;
   }
@@ -48,11 +66,11 @@ export async function getModelConfig(): Promise<ModelConfig> {
   if (cachedModelConfig) return cachedModelConfig;
   const raw = isWeb ? webGet(MODEL_STORAGE_KEY) : await nativeGet(MODEL_STORAGE_KEY);
   let config = raw ? JSON.parse(raw) : {
-    endpoint: API_URL, model: DEFAULT_MODEL, contextLimit: DEFAULT_CONTEXT_LIMIT, format: "anthropic",
+    endpoint: API_URL, model: DEFAULT_MODEL, contextLimit: 65536, format: "openai",
   };
   validateModelConfig(config);
   if (config.contextLimit === LEGACY_DEFAULT_CONTEXT_LIMIT) {
-    config = { ...config, contextLimit: DEFAULT_CONTEXT_LIMIT };
+    config = { ...config, contextLimit: isLocalModelEndpoint(config.endpoint) ? 65536 : DEFAULT_CONTEXT_LIMIT };
     if (isWeb) webSet(MODEL_STORAGE_KEY, JSON.stringify(config));
     else await nativeSet(MODEL_STORAGE_KEY, JSON.stringify(config));
   }
@@ -62,10 +80,10 @@ export async function getModelConfig(): Promise<ModelConfig> {
 
 function validateModelConfig(config: ModelConfig): void {
   if (!config || typeof config.endpoint !== "string" || typeof config.model !== "string" ||
-      !config.endpoint.startsWith("https://") || !config.model.trim() ||
+      !(config.endpoint.startsWith("https://") || isLocalModelEndpoint(config.endpoint)) || !config.model.trim() ||
       !["anthropic", "openai"].includes(config.format)) throw new Error("模型配置无效");
   const url = new URL(config.endpoint);
-  if (url.username || url.password || url.hash || config.contextLimit < 8192) throw new Error("请使用有效的 HTTPS 接口地址，且上下文长度至少为 8192");
+  if (url.username || url.password || url.hash || config.contextLimit < 8192) throw new Error("请使用有效的 HTTPS 或内网 HTTP 接口地址，且上下文长度至少为 8192");
   assertRequestBudget("", "", 4096, config.contextLimit);
 }
 
@@ -87,6 +105,62 @@ export function parseLLMResponse(data: any): string {
     .map((block: any) => block.text ?? "").join("") || data.choices?.[0]?.message?.content;
   if (typeof text !== "string" || !text.trim()) throw new Error("模型未返回可用文本");
   return text;
+}
+
+// OpenAI 兼容接口的流式请求：逐块累积 content，完成后返回完整文本
+async function streamOpenAIChat(
+  endpoint: string,
+  headers: Record<string, string>,
+  body: Record<string, unknown>,
+  signal: AbortSignal,
+): Promise<string> {
+  const { fetch: expoFetch } = await import("expo/fetch");
+  const res = await expoFetch(endpoint, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal,
+  });
+  if (!res.ok) {
+    let code = "";
+    try {
+      const data = await res.json();
+      const candidate = data?.error?.code;
+      if (["context_length_exceeded", "insufficient_quota", "rate_limit_exceeded"].includes(candidate)) code = ` (${candidate})`;
+    } catch {}
+    throw new Error(`API 请求失败 ${res.status}${code}`);
+  }
+  const reader = res.body?.getReader();
+  if (!reader) throw new Error("当前环境不支持流式响应");
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let content = "";
+  let finishReason = "";
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buffer += decoder.decode(value, { stream: true });
+    let lineEnd = buffer.indexOf("\n");
+    while (lineEnd >= 0) {
+      const line = buffer.slice(0, lineEnd).trim();
+      buffer = buffer.slice(lineEnd + 1);
+      lineEnd = buffer.indexOf("\n");
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (payload === "[DONE]") continue;
+      try {
+        const chunk = JSON.parse(payload);
+        const choice = chunk?.choices?.[0];
+        const delta = choice?.delta?.content;
+        if (typeof delta === "string" && delta) content += delta;
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
+      } catch {}
+    }
+  }
+  if (finishReason === "length" || finishReason === "max_tokens") throw new Error("模型输出被截断，请减少输出长度或提高输出上限");
+  if (finishReason === "refusal" || finishReason === "content_filter") throw new Error("模型拒绝了该请求");
+  if (!content.trim()) throw new Error("模型未返回可用文本");
+  return content;
 }
 
 // ─── Web-compatible Key Storage ───
@@ -178,8 +252,9 @@ export async function callLLM(
   const config = await getModelConfig();
   assertSiliconFlowFreeModel(config);
   assertRequestBudget(systemPrompt, userMessage, maxTokens, config.contextLimit);
-  const key = apiKey ?? (await getApiKey());
-  if (!key) throw new Error("未配置 API 密钥");
+  const key = (apiKey ?? (await getApiKey()))?.trim();
+  // 局域网自建模型服务通常不校验密钥，允许留空
+  if (!key && !isLocalModelEndpoint(config.endpoint)) throw new Error("未配置 API 密钥");
 
   const body: Record<string, unknown> = config.format === "anthropic" ? {
     model: config.model,
@@ -194,21 +269,39 @@ export async function callLLM(
   if (disableThinking && config.format === "anthropic") {
     body.thinking = { type: "disabled" };
   }
+  // llama-server 通过 chat_template_kwargs 关闭 Qwen 等模型的思考输出，避免思考内容占用输出预算
+  if (disableThinking && config.format === "openai" && isLocalModelEndpoint(config.endpoint)) {
+    body.chat_template_kwargs = { enable_thinking: false };
+  }
+  // OpenAI 兼容接口使用流式返回：首字节立即到达，避免反向代理（如 Cloudflare 100s）对长生成超时
+  if (config.format === "openai") {
+    body.stream = true;
+  }
 
   const controller = new AbortController();
   const abort = () => controller.abort();
   options.signal?.addEventListener("abort", abort, { once: true });
-  const timer = setTimeout(abort, options.timeoutMs ?? 90000);
+  // 局域网自建模型通常比云端慢，默认给更长的超时
+  const timer = setTimeout(abort, options.timeoutMs ?? (isLocalModelEndpoint(config.endpoint) ? 180_000 : 90_000));
   try {
   checkAbort(options.signal);
+  const headers: Record<string, string> = {
+    ...(key ? { Authorization: `Bearer ${key}` } : {}),
+    "Content-Type": "application/json",
+    "anthropic-version": "2023-06-01",
+  };
+
+  if (config.format === "openai") {
+    const text = await streamOpenAIChat(config.endpoint, headers, body, controller.signal);
+    checkAbort(options.signal);
+    debugLog("[API] Streaming response completed");
+    return text;
+  }
+
   const res = await fetch(config.endpoint, {
     method: "POST",
     signal: controller.signal,
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-      "anthropic-version": "2023-06-01",
-    },
+    headers,
     body: JSON.stringify(body),
   });
 
@@ -239,7 +332,7 @@ export async function callLLM(
 
 export async function testConnection(apiKey: string): Promise<{ ok: boolean; detail?: string }> {
   try {
-    await callLLM("Reply with just 'OK'.", "ping", apiKey, 32, true, { timeoutMs: 12000 });
+    await callLLM("Reply with just 'OK'.", "ping", apiKey, 32, true, { timeoutMs: 45000 });
     return { ok: true };
   } catch (error: any) {
     return { ok: false, detail: error?.message ?? "网络请求失败" };

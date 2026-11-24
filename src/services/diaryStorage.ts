@@ -17,6 +17,8 @@ import type {
 } from "../types/diary";
 
 const DEFAULT_CONTENT: DailyDiaryContent = {
+  narrative: "",
+  interactions: [],
   summaryNeutral: "",
   timeline: [],
   topics: [],
@@ -27,26 +29,35 @@ const DEFAULT_CONTENT: DailyDiaryContent = {
 
 function normalizeDailyContent(content: any): DailyDiaryContent {
   const asArray = (value: any): any[] => (Array.isArray(value) ? value : []);
+  const asText = (value: any): string => (typeof value === "string" ? value : "");
+  const summaryNeutral = asText(content?.summaryNeutral);
   return {
-    summaryNeutral: typeof content?.summaryNeutral === "string" ? content.summaryNeutral : "",
+    // 旧版本日记只有 summaryNeutral，读取时回填为正文
+    narrative: asText(content?.narrative) || summaryNeutral,
+    interactions: asArray(content?.interactions).map(item => ({
+      counterpart: asText(item?.counterpart),
+      summary: asText(item?.summary),
+      sourceSegmentIds: asArray(item?.sourceSegmentIds).filter((x: any) => typeof x === "string"),
+    })),
+    summaryNeutral,
     timeline: asArray(content?.timeline).map(item => ({
-      timeHint: typeof item?.timeHint === "string" ? item.timeHint : "",
-      event: typeof item?.event === "string" ? item.event : "",
+      timeHint: asText(item?.timeHint),
+      event: asText(item?.event),
       sourceSegmentIds: asArray(item?.sourceSegmentIds).filter((x: any) => typeof x === "string"),
     })),
     topics: asArray(content?.topics).map(item => ({
-      topic: typeof item?.topic === "string" ? item.topic : "",
-      details: typeof item?.details === "string" ? item.details : "",
+      topic: asText(item?.topic),
+      details: asText(item?.details),
       sourceSegmentIds: asArray(item?.sourceSegmentIds).filter((x: any) => typeof x === "string"),
     })),
     commitments: asArray(content?.commitments).map(item => ({
-      item: typeof item?.item === "string" ? item.item : "",
-      owner: typeof item?.owner === "string" ? item.owner : "",
-      due: typeof item?.due === "string" ? item.due : "",
+      item: asText(item?.item),
+      owner: asText(item?.owner),
+      due: asText(item?.due),
       sourceSegmentIds: asArray(item?.sourceSegmentIds).filter((x: any) => typeof x === "string"),
     })),
     unresolved: asArray(content?.unresolved).map(item => ({
-      item: typeof item?.item === "string" ? item.item : "",
+      item: asText(item?.item),
       sourceSegmentIds: asArray(item?.sourceSegmentIds).filter((x: any) => typeof x === "string"),
     })),
     caveat: "来源仅供参考，不构成证据。",

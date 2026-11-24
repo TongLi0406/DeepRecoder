@@ -43,6 +43,7 @@ dependencies {
   implementation "org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1"
   coreLibraryDesugaring "com.android.tools:desugar_jdk_libs:2.1.4"
 
-  implementation(files(sherpaAar))
+  // 通过 flatDir 仓库引用本地 AAR，避免 AGP 在构建库 AAR 时拒绝直接 .aar 文件依赖
+  implementation(name: "sherpa-onnx-1.13.7", ext: "aar")
   implementation "com.squareup.okhttp3:okhttp:4.9.2"
 }

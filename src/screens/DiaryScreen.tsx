@@ -123,7 +123,8 @@ function stateLabel(state: string): string {
 }
 
 function hasDiaryContent(day: DailyDiary): boolean {
-  return !!day.content.summaryNeutral.trim()
+  return !!day.content.narrative.trim()
+    || day.content.interactions.length > 0
     || day.content.timeline.length > 0
     || day.content.topics.length > 0
     || day.content.commitments.length > 0
@@ -159,6 +160,7 @@ export default function DiaryScreen({ settingsOnly = false }: { settingsOnly?: b
   const [message, setMessage] = useState<string>("");
   const [showTools, setShowTools] = useState(settingsOnly);
   const [showSegments, setShowSegments] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
   const [enrollElapsed, setEnrollElapsed] = useState(0);
   const enrollStartedAtRef = useRef<number | null>(null);
   const autoFinishEnrollRef = useRef(false);
@@ -528,6 +530,7 @@ export default function DiaryScreen({ settingsOnly = false }: { settingsOnly?: b
           {days.map(day => (
             <Pressable accessibilityRole="tab" accessibilityState={{ selected: day.localDate === selectedDate }} key={day.localDate} style={[styles.dayPill, day.localDate === selectedDate ? styles.dayPillActive : null]} onPress={() => {
               setSelectedDate(day.localDate);
+              setShowDetails(false);
               listSegmentsForDate(day.localDate).then(setSegments).catch(() => {});
             }}>
               <Text style={styles.dayPillText}>{day.localDate.slice(5)}</Text>
@@ -550,24 +553,43 @@ export default function DiaryScreen({ settingsOnly = false }: { settingsOnly?: b
         ) : null}
         {selectedDay && (selectedDay.state === "ready" || hasDiaryContent(selectedDay)) ? (
           <View style={{ gap: 24, paddingVertical: 12 }}>
-            <Text style={[styles.journal, { fontSize: 24, lineHeight: 34 }]}>{selectedDay.content.summaryNeutral}</Text>
-            {[
-              { title: "时间线", items: selectedDay.content.timeline.map(item => ({ text: [item.timeHint, item.event].filter(Boolean).join(" - "), sources: item.sourceSegmentIds })) },
-              { title: "主题", items: selectedDay.content.topics.map(item => ({ text: [item.topic, item.details].filter(Boolean).join("："), sources: item.sourceSegmentIds })) },
-              { title: "承诺", items: selectedDay.content.commitments.map(item => ({ text: [item.item, item.owner, item.due].filter(Boolean).join(" - "), sources: item.sourceSegmentIds })) },
-              { title: "待解决", items: selectedDay.content.unresolved.map(item => ({ text: item.item, sources: item.sourceSegmentIds })) },
-            ].filter(section => section.items.length > 0).map(section => (
-              <View key={section.title} style={{ gap: 8 }}>
-                <Text style={styles.sectionTitle}>{section.title}</Text>
-                {section.items.map((item, index) => (
-                  <View key={`${section.title}-${index}`} style={{ gap: 4 }}>
-                    <Text style={styles.journal}>{item.text}</Text>
-                    <Text style={styles.caption}>来源：{item.sources.join(", ")}</Text>
-                  </View>
+            <Text style={[styles.journal, { fontSize: 20, lineHeight: 32 }]}>{selectedDay.content.narrative || selectedDay.content.summaryNeutral}</Text>
+            {selectedDay.content.interactions.length > 0 ? (
+              <View style={{ gap: 8 }}>
+                <Text style={styles.sectionTitle}>今天和谁</Text>
+                {selectedDay.content.interactions.map((item, index) => (
+                  <Text key={`interaction-${index}`} style={styles.journal}>
+                    {[item.counterpart, item.summary].filter(Boolean).join("：")}
+                  </Text>
                 ))}
               </View>
-            ))}
-            <Text style={styles.caption}>{selectedDay.content.caveat}</Text>
+            ) : null}
+            <Pressable accessibilityRole="button" accessibilityLabel="详细记录" accessibilityState={{ expanded: showDetails }}
+              onPress={() => setShowDetails(value => !value)} style={styles.panelToggle}>
+              <Text style={styles.sectionTitle}>{showDetails ? "收起详细记录" : "详细记录"}</Text>
+              {showDetails ? <ChevronUp size={18} color={colors.muted} /> : <ChevronDown size={18} color={colors.muted} />}
+            </Pressable>
+            {showDetails ? (
+              <View style={{ gap: 24 }}>
+                {[
+                  { title: "时间线", items: selectedDay.content.timeline.map(item => ({ text: [item.timeHint, item.event].filter(Boolean).join(" - "), sources: item.sourceSegmentIds })) },
+                  { title: "主题", items: selectedDay.content.topics.map(item => ({ text: [item.topic, item.details].filter(Boolean).join("："), sources: item.sourceSegmentIds })) },
+                  { title: "承诺", items: selectedDay.content.commitments.map(item => ({ text: [item.item, item.owner, item.due].filter(Boolean).join(" - "), sources: item.sourceSegmentIds })) },
+                  { title: "待解决", items: selectedDay.content.unresolved.map(item => ({ text: item.item, sources: item.sourceSegmentIds })) },
+                ].filter(section => section.items.length > 0).map(section => (
+                  <View key={section.title} style={{ gap: 8 }}>
+                    <Text style={styles.sectionTitle}>{section.title}</Text>
+                    {section.items.map((item, index) => (
+                      <View key={`${section.title}-${index}`} style={{ gap: 4 }}>
+                        <Text style={styles.journal}>{item.text}</Text>
+                        <Text style={styles.caption}>来源：{item.sources.join(", ")}</Text>
+                      </View>
+                    ))}
+                  </View>
+                ))}
+                <Text style={styles.caption}>{selectedDay.content.caveat}</Text>
+              </View>
+            ) : null}
           </View>
         ) : selectedDay ? (
           <Text style={styles.caption}>日记状态：{stateLabel(selectedDay.state)}</Text>

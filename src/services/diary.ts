@@ -73,20 +73,24 @@ Do not remove or rewrite source labels.
 Always write the compressed notes in Simplified Chinese. Translate non-Chinese content into Chinese; keep proper nouns (names, places, titles) in their original form.`;
 
 const DAILY_SYSTEM = `Generate a daily diary JSON from bounded notes.
+
+You are writing the user's private diary for one day, in the user's own first-person voice.
 Rules:
-1) Unknown or mixed identity must stay neutral.
-2) sourceSegmentIds must only include IDs present in input source labels [[SRC:segment-id]].
-3) Do not claim citations are proof.
-4) If evidence is insufficient, use empty arrays.
-5) Every non-empty timeline/topic/commitment/unresolved item must include at least one sourceSegmentIds entry.
-6) Never invent source IDs.
-7) Never use first-person pronouns (I, we, my, our, 我, 我们); refer to speakers neutrally.
+1) Write "narrative" as a first-person diary in Simplified Chinese: 2-3 natural paragraphs, about 200-500 Chinese characters, or shorter when the day is sparse. It must read like a diary, not a meeting summary or report. Describe what I did, what I noticed, how I felt, what I thought about, and what is still on my mind.
+2) The narrative must also cover interactions with other people: who I met or talked with, what was said or done, and how it felt. If the day had no real interaction, say that the day was mostly on my own.
+3) Only use facts from the notes. Never invent events, names, places, feelings or plans that the notes do not support.
+4) Attribution: notes are labeled [manual=self], [manual=other], [auto=matched-probabilistic] or [auto=unknown]. Only content labeled manual=self or auto=matched-probabilistic may be written as my own words and actions. Content labeled manual=other or auto=unknown must be written as someone else ("有人", "对方", "一位同事"), never as mine. If one note mixes my speech with another person's, keep their lines attributed to them. Do not name a specific person unless the name appears in the notes.
+5) "interactions" lists each distinct interaction with another person: counterpart (neutral description, or a name only if it appears in the notes), summary, and sourceSegmentIds.
+6) sourceSegmentIds must only include IDs present in input source labels [[SRC:segment-id]]. Never invent source IDs.
+7) If evidence is insufficient, return empty arrays and briefly say in the narrative that the day's record is thin. Do not pad or fabricate.
 8) Write every human-readable field in Simplified Chinese, even if the notes are in another language. Translate facts into Chinese; keep proper nouns (names, places, titles, product names) in their original form.
-9) Keep the JSON compact: at most 6 timeline entries, 6 topics, 4 commitments and 4 unresolved items; keep each text field under 80 Chinese characters.
+9) Keep the JSON compact: at most 6 timeline entries, 6 topics, 4 commitments, 4 unresolved items and 4 interactions; keep each structured text field under 80 Chinese characters.
+10) Never mention notes, segments, sources or evidence inside the narrative; that is internal bookkeeping.
 
 Return strict JSON with:
 {
-  "summaryNeutral": "...",
+  "narrative": "...",
+  "interactions": [{"counterpart":"", "summary":"", "sourceSegmentIds":["S1"]}],
   "timeline": [{"timeHint":"", "event":"", "sourceSegmentIds":["S1"]}],
   "topics": [{"topic":"", "details":"", "sourceSegmentIds":["S1"]}],
   "commitments": [{"item":"", "owner":"", "due":"", "sourceSegmentIds":["S1"]}],
@@ -322,6 +326,7 @@ function safeParseJson(raw: string): any {
 
 function flattenSourceIds(content: DailyDiaryContent): string[] {
   const ids: string[] = [];
+  for (const row of content.interactions) ids.push(...row.sourceSegmentIds);
   for (const row of content.timeline) ids.push(...row.sourceSegmentIds);
   for (const row of content.topics) ids.push(...row.sourceSegmentIds);
   for (const row of content.commitments) ids.push(...row.sourceSegmentIds);
@@ -341,13 +346,6 @@ type DiaryBudgets = {
 
 function sanitizeForMarkers(text: string): string {
   return text.replace(/\[\[SRC:/g, "[[USR_SRC:");
-}
-
-function assertNoObviousFirstPerson(text: string, context: string): void {
-  if (!text.trim()) return;
-  if (FIRST_PERSON_RE.test(text)) {
-    throw new Error(`${context} contains first-person ownership terms for unconfirmed attribution. Automated checks only detect obvious terms and cannot prove speaker ownership.`);
-  }
 }
 
 function dropOutOfScopeMarkers(text: string, allowedIds: string[]): string {
@@ -447,26 +445,36 @@ function extractSourceMarkers(text: string): string[] {
 
 function normalizeContent(content: any): DailyDiaryContent {
   const asArray = (value: any): any[] => (Array.isArray(value) ? value : []);
+  const asText = (value: any): string => (typeof value === "string" ? value : "");
+  const summaryNeutral = asText(content?.summaryNeutral);
+  const narrative = asText(content?.narrative).replace(/\[\[SRC:[^\]]*\]\]/g, "").trim();
   return {
-    summaryNeutral: typeof content?.summaryNeutral === "string" ? content.summaryNeutral : "",
+    // 模型偶尔仍返回旧结构，此时退回中性摘要，避免整篇日记为空
+    narrative: narrative || summaryNeutral,
+    interactions: asArray(content?.interactions).map(item => ({
+      counterpart: asText(item?.counterpart).trim(),
+      summary: asText(item?.summary).trim(),
+      sourceSegmentIds: asArray(item?.sourceSegmentIds).filter((x: any) => typeof x === "string"),
+    })),
+    summaryNeutral,
     timeline: asArray(content?.timeline).map(item => ({
-      timeHint: typeof item?.timeHint === "string" ? item.timeHint : "",
-      event: typeof item?.event === "string" ? item.event : "",
+      timeHint: asText(item?.timeHint),
+      event: asText(item?.event),
       sourceSegmentIds: asArray(item?.sourceSegmentIds).filter((x: any) => typeof x === "string"),
     })),
     topics: asArray(content?.topics).map(item => ({
-      topic: typeof item?.topic === "string" ? item.topic : "",
-      details: typeof item?.details === "string" ? item.details : "",
+      topic: asText(item?.topic),
+      details: asText(item?.details),
       sourceSegmentIds: asArray(item?.sourceSegmentIds).filter((x: any) => typeof x === "string"),
     })),
     commitments: asArray(content?.commitments).map(item => ({
-      item: typeof item?.item === "string" ? item.item : "",
-      owner: typeof item?.owner === "string" ? item.owner : "",
-      due: typeof item?.due === "string" ? item.due : "",
+      item: asText(item?.item),
+      owner: asText(item?.owner),
+      due: asText(item?.due),
       sourceSegmentIds: asArray(item?.sourceSegmentIds).filter((x: any) => typeof x === "string"),
     })),
     unresolved: asArray(content?.unresolved).map(item => ({
-      item: typeof item?.item === "string" ? item.item : "",
+      item: asText(item?.item),
       sourceSegmentIds: asArray(item?.sourceSegmentIds).filter((x: any) => typeof x === "string"),
     })),
     caveat: "来源仅供参考，不构成证据。",
@@ -537,7 +545,7 @@ async function reduceSingleSourceBlock(
     body,
     async chunk => {
       checkAbort(signal);
-      const next = await callLLM(REDUCE_SYSTEM, chunk, undefined, reduceOutputTokens, true, { signal, timeoutMs: 60000 });
+      const next = await callLLM(REDUCE_SYSTEM, chunk, undefined, reduceOutputTokens, true, { signal, timeoutMs: 120000 });
       const capped = truncateToBytes(dropOutOfScopeMarkers(next.trim(), [sourceId]), notesBudget);
       if (!capped) {
         throw new Error(`Single-source reduction output invalid for ${sourceId}`);
@@ -668,7 +676,7 @@ async function buildBoundedDayNotes(localDate: string, segments: DiarySegment[],
 
 function validateSources(content: DailyDiaryContent, allowedSourceIds: string[]): void {
   const allowed = new Set(allowedSourceIds);
-  const rows = [...content.timeline, ...content.topics, ...content.commitments, ...content.unresolved];
+  const rows = [...content.interactions, ...content.timeline, ...content.topics, ...content.commitments, ...content.unresolved];
   for (const row of rows) {
     if (!Array.isArray(row.sourceSegmentIds) || row.sourceSegmentIds.length === 0) {
       throw new Error("Daily diary item missing sourceSegmentIds evidence");
@@ -685,23 +693,15 @@ function validateSources(content: DailyDiaryContent, allowedSourceIds: string[])
   }
 }
 
-function validateNeutralDailyContent(content: DailyDiaryContent): void {
-  assertNoObviousFirstPerson(content.summaryNeutral, "Daily summaryNeutral");
-  for (const row of content.timeline) {
-    assertNoObviousFirstPerson(row.timeHint, "Daily timeline.timeHint");
-    assertNoObviousFirstPerson(row.event, "Daily timeline.event");
+function validateDailyContent(content: DailyDiaryContent, allowedSourceIds: string[]): void {
+  // 有素材时必须产出第一人称正文，否则退回成纪要式摘要
+  if (allowedSourceIds.length > 0 && !content.narrative.trim()) {
+    throw new Error("Daily diary narrative is empty");
   }
-  for (const row of content.topics) {
-    assertNoObviousFirstPerson(row.topic, "Daily topics.topic");
-    assertNoObviousFirstPerson(row.details, "Daily topics.details");
-  }
-  for (const row of content.commitments) {
-    assertNoObviousFirstPerson(row.item, "Daily commitments.item");
-    assertNoObviousFirstPerson(row.owner, "Daily commitments.owner");
-    assertNoObviousFirstPerson(row.due, "Daily commitments.due");
-  }
-  for (const row of content.unresolved) {
-    assertNoObviousFirstPerson(row.item, "Daily unresolved.item");
+  for (const row of content.interactions) {
+    if (!row.summary.trim()) {
+      throw new Error("Daily diary interaction missing summary");
+    }
   }
 }
 
@@ -1173,6 +1173,8 @@ export async function generateDailyDiary(localDate: string, signal?: AbortSignal
     const doneSegments = segments.filter(item => item.state === "done");
     if (!doneSegments.length) {
       const emptyContent: DailyDiaryContent = {
+        narrative: "",
+        interactions: [],
         summaryNeutral: "",
         timeline: [],
         topics: [],
@@ -1206,15 +1208,15 @@ export async function generateDailyDiary(localDate: string, signal?: AbortSignal
 
       const finalNotes = boundedNotes || "No notes available. Return empty arrays.";
       // 大上下文下单次可送入几百 KB 笔记，超时时间随输入大小放宽
-      const finalTimeoutMs = Math.min(240_000, 90_000 + Math.floor(textBytes(finalNotes) / 1000) * 500);
+      const finalTimeoutMs = Math.min(300_000, 150_000 + Math.floor(textBytes(finalNotes) / 1000) * 500);
       let content: DailyDiaryContent | null = null;
       let validationError: Error | null = null;
-      // 模型偶尔会漏写 sourceSegmentIds 或输出被截断，校验失败时补一次纠正重试
+      // 模型偶尔会漏写 sourceSegmentIds、正文或输出被截断，校验失败时补一次纠正重试
       for (let attempt = 0; attempt < 2 && !content; attempt += 1) {
         const correction = validationError
           ? (/截断/.test(validationError.message)
-            ? "\n\nYour previous output was truncated. Return a much shorter strict JSON with at most 4 timeline entries, 4 topics, 2 commitments and 2 unresolved items."
-            : `\n\nYour previous JSON failed validation: ${validationError.message}. Every non-empty timeline/topic/commitment/unresolved item must include at least one sourceSegmentIds entry copied exactly from the [[SRC:...]] labels above. Return strict JSON only.`)
+            ? "\n\nYour previous output was truncated. Return a much shorter strict JSON with a 2-paragraph narrative and at most 4 timeline entries, 4 topics, 2 commitments, 2 unresolved items and 2 interactions."
+            : `\n\nYour previous JSON failed validation: ${validationError.message}. Always include a first-person narrative of about 200-500 Chinese characters. Every non-empty interaction/timeline/topic/commitment/unresolved item must include at least one sourceSegmentIds entry copied exactly from the [[SRC:...]] labels above. Return strict JSON only.`)
           : "";
         let finalRaw: string;
         try {
@@ -1237,7 +1239,7 @@ export async function generateDailyDiary(localDate: string, signal?: AbortSignal
         checkAbort(linked.signal);
         try {
           const candidate = normalizeContent(safeParseJson(finalRaw));
-          validateNeutralDailyContent(candidate);
+          validateDailyContent(candidate, retainedSourceIds);
           validateSources(candidate, retainedSourceIds);
           content = candidate;
         } catch (error: any) {
