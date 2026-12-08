@@ -2,13 +2,13 @@ import { Platform } from "react-native";
 import { debugLog } from "./debug";
 import { assertRequestBudget, checkAbort, DEFAULT_CONTEXT_LIMIT } from "./llmContext";
 
-const API_URL = "http://192.168.71.44:8081/v1/chat/completions";
+const API_URL = "https://model.deeprecoder-model.xyz/v1/chat/completions";
 const KEY_STORAGE_KEY = "api_key";
 const KEY_SEEDED_STORAGE_KEY = "api_key_seeded";
 const MODEL_STORAGE_KEY = "llm_model_config";
 
 // 首次启动写入的默认密钥与模型（用户可在设置中修改或删除）
-const DEFAULT_API_KEY = "sk-53c50605ed424977858f5d76bbe3174a";
+const DEFAULT_API_KEY = "ink-eccd7ea720d44def9f986fee";
 const DEFAULT_MODEL = "inkling-2-mini";
 
 // SiliconFlow 免费对话模型白名单，避免误选付费模型导致账户欠费
@@ -43,6 +43,20 @@ export function isLocalModelEndpoint(endpoint: string): boolean {
   } catch {
     return false;
   }
+}
+
+// 自有模型域名（把本地服务经 Cloudflare 固定域名暴露）：视同自建端点，给长超时并关闭思考
+function isOwnModelEndpoint(endpoint: string): boolean {
+  try {
+    const host = new URL(endpoint).hostname.toLowerCase();
+    return host === "model.deeprecoder-model.xyz" || host.endsWith(".deeprecoder-model.xyz");
+  } catch {
+    return false;
+  }
+}
+
+function isSelfHostedEndpoint(endpoint: string): boolean {
+  return isLocalModelEndpoint(endpoint) || isOwnModelEndpoint(endpoint);
 }
 
 function assertSiliconFlowFreeModel(config: ModelConfig): void {
@@ -113,6 +127,8 @@ async function streamOpenAIChat(
   headers: Record<string, string>,
   body: Record<string, unknown>,
   signal: AbortSignal,
+  onActivity?: () => void,
+  allowTruncated = false,
 ): Promise<string> {
   const { fetch: expoFetch } = await import("expo/fetch");
   const res = await expoFetch(endpoint, {
@@ -136,9 +152,11 @@ async function streamOpenAIChat(
   let buffer = "";
   let content = "";
   let finishReason = "";
+  let streamError = "";
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
+    onActivity?.();
     buffer += decoder.decode(value, { stream: true });
     let lineEnd = buffer.indexOf("\n");
     while (lineEnd >= 0) {
@@ -150,6 +168,7 @@ async function streamOpenAIChat(
       if (payload === "[DONE]") continue;
       try {
         const chunk = JSON.parse(payload);
+        if (typeof chunk?.error?.message === "string") streamError = chunk.error.message;
         const choice = chunk?.choices?.[0];
         const delta = choice?.delta?.content;
         if (typeof delta === "string" && delta) content += delta;
@@ -157,9 +176,14 @@ async function streamOpenAIChat(
       } catch {}
     }
   }
-  if (finishReason === "length" || finishReason === "max_tokens") throw new Error("模型输出被截断，请减少输出长度或提高输出上限");
+  if (finishReason === "length" || finishReason === "max_tokens") {
+    // 归并这类“有部分结果就能用”的调用允许直接使用截断内容
+    if (!allowTruncated || !content.trim()) {
+      throw new Error("模型输出被截断，请减少输出长度或提高输出上限");
+    }
+  }
   if (finishReason === "refusal" || finishReason === "content_filter") throw new Error("模型拒绝了该请求");
-  if (!content.trim()) throw new Error("模型未返回可用文本");
+  if (!content.trim()) throw new Error(streamError ? `模型服务异常：${streamError}` : "模型未返回可用文本");
   return content;
 }
 
@@ -246,15 +270,15 @@ export async function callLLM(
   apiKey?: string,
   maxTokens = 4096,
   disableThinking = true,
-  options: { signal?: AbortSignal; timeoutMs?: number } = {},
+  options: { signal?: AbortSignal; timeoutMs?: number; hardTimeoutMs?: number; temperature?: number; jsonMode?: boolean; allowTruncated?: boolean } = {},
 ): Promise<string> {
   checkAbort(options.signal);
   const config = await getModelConfig();
   assertSiliconFlowFreeModel(config);
   assertRequestBudget(systemPrompt, userMessage, maxTokens, config.contextLimit);
   const key = (apiKey ?? (await getApiKey()))?.trim();
-  // 局域网自建模型服务通常不校验密钥，允许留空
-  if (!key && !isLocalModelEndpoint(config.endpoint)) throw new Error("未配置 API 密钥");
+  // 局域网/自有域名自建模型服务通常不校验密钥，允许留空
+  if (!key && !isSelfHostedEndpoint(config.endpoint)) throw new Error("未配置 API 密钥");
 
   const body: Record<string, unknown> = config.format === "anthropic" ? {
     model: config.model,
@@ -266,11 +290,18 @@ export async function callLLM(
     messages: [{ role: "system", content: systemPrompt }, { role: "user", content: userMessage }],
   };
 
+  if (typeof options.temperature === "number") {
+    body.temperature = options.temperature;
+  }
+  // 需要严格 JSON 的输出（日记）用语法约束，避免模型在长输入下跑飞成空白 token
+  if (options.jsonMode && config.format === "openai") {
+    body.response_format = { type: "json_object" };
+  }
   if (disableThinking && config.format === "anthropic") {
     body.thinking = { type: "disabled" };
   }
   // llama-server 通过 chat_template_kwargs 关闭 Qwen 等模型的思考输出，避免思考内容占用输出预算
-  if (disableThinking && config.format === "openai" && isLocalModelEndpoint(config.endpoint)) {
+  if (disableThinking && config.format === "openai" && isSelfHostedEndpoint(config.endpoint)) {
     body.chat_template_kwargs = { enable_thinking: false };
   }
   // OpenAI 兼容接口使用流式返回：首字节立即到达，避免反向代理（如 Cloudflare 100s）对长生成超时
@@ -281,8 +312,17 @@ export async function callLLM(
   const controller = new AbortController();
   const abort = () => controller.abort();
   options.signal?.addEventListener("abort", abort, { once: true });
-  // 局域网自建模型通常比云端慢，默认给更长的超时
-  const timer = setTimeout(abort, options.timeoutMs ?? (isLocalModelEndpoint(config.endpoint) ? 180_000 : 90_000));
+  // 空闲超时：流式响应每收到一块数据就重新计时。自有模型慢但持续输出，不应被判超时
+  const idleMs = options.timeoutMs ?? (isSelfHostedEndpoint(config.endpoint) ? 300_000 : 90_000);
+  // 心跳和持续输出都不能无限延长一次调用；到点强制结束，避免界面永久停在“生成中”
+  const hardMs = options.hardTimeoutMs ?? 20 * 60_000;
+  let hardTimedOut = false;
+  let timer = setTimeout(abort, idleMs);
+  const hardTimer = setTimeout(() => {
+    hardTimedOut = true;
+    abort();
+  }, hardMs);
+  const keepAlive = () => { clearTimeout(timer); timer = setTimeout(abort, idleMs); };
   try {
   checkAbort(options.signal);
   const headers: Record<string, string> = {
@@ -292,7 +332,7 @@ export async function callLLM(
   };
 
   if (config.format === "openai") {
-    const text = await streamOpenAIChat(config.endpoint, headers, body, controller.signal);
+    const text = await streamOpenAIChat(config.endpoint, headers, body, controller.signal, keepAlive, options.allowTruncated === true);
     checkAbort(options.signal);
     debugLog("[API] Streaming response completed");
     return text;
@@ -320,10 +360,14 @@ export async function callLLM(
   debugLog("[API] Response received");
   return parseLLMResponse(data);
   } catch (error) {
-    if (controller.signal.aborted) throw new Error(options.signal?.aborted ? "处理已中止" : "模型请求超时");
+    if (controller.signal.aborted) {
+      if (options.signal?.aborted) throw new Error("处理已中止");
+      throw new Error(hardTimedOut ? `模型调用超过 ${Math.round(hardMs / 60_000)} 分钟，已中断` : "模型请求超时");
+    }
     throw error;
   } finally {
     clearTimeout(timer);
+    clearTimeout(hardTimer);
     options.signal?.removeEventListener("abort", abort);
   }
 }

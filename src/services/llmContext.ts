@@ -3,8 +3,10 @@ import { Buffer } from "buffer";
 // 默认按模型最大上下文（1M tokens）配置；请求预算校验也以此为上限
 export const DEFAULT_CONTEXT_LIMIT = 1_000_000;
 export const TEXT_BUDGET = 6000;
-// 每日日记的中间笔记上限：上下文已提升到 1M，单次可送入更多笔记，尽量一轮直出、减少归并轮次
-export const DIARY_NOTES_BUDGET = 250_000;
+// 每日日记的中间笔记上限（字节）。模型服务用 64K 上下文 + q8 KV（131072 会把
+// 24GB 显存占满、KV 退到内存后生成速度从 45 掉到 12 tok/s），60K 字节约 3 万
+// tokens，给最终生成留足余量；超过这个量进入归并压缩。
+export const DIARY_NOTES_BUDGET = 60_000;
 
 export function textBytes(text: string): number {
   return Buffer.byteLength(text, "utf8");

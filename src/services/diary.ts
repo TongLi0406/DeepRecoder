@@ -35,6 +35,7 @@ import {
   setDiaryConsent,
   setDiaryRetentionDays,
   setManualSegmentIdentity,
+  updateSegmentFactualNotes,
 } from "./diaryStorage";
 import { deleteProcessingCheckpoints } from "./storage";
 import type {
@@ -69,7 +70,8 @@ type NativeModule = {
 const REDUCE_SYSTEM = `Compress diary segment notes while preserving source labels [[SRC:segment-id]].
 Keep only neutral facts, timeline markers, decisions, commitments and unresolved issues.
 Never invent identity or first-person ownership.
-Do not remove or rewrite source labels.
+Do not remove or rewrite source labels. Keep any [manual=...] or [auto=...] identity tag that follows a label exactly as given; never merge, move or drop those tags.
+Merge notes about the same topic into one line. Output at most 40 lines in total and keep each line under 60 Chinese characters, carrying at most 3 [[SRC:...]] labels per line. Do not restate every segment; drop details that do not change the day.
 Always write the compressed notes in Simplified Chinese. Translate non-Chinese content into Chinese; keep proper nouns (names, places, titles) in their original form.`;
 
 const DAILY_SYSTEM = `Generate a daily diary JSON from bounded notes.
@@ -77,15 +79,16 @@ const DAILY_SYSTEM = `Generate a daily diary JSON from bounded notes.
 You are writing the user's private diary for one day, in the user's own first-person voice.
 Rules:
 1) Write "narrative" as a first-person diary in Simplified Chinese: 2-3 natural paragraphs, about 200-500 Chinese characters, or shorter when the day is sparse. It must read like a diary, not a meeting summary or report. Describe what I did, what I noticed, how I felt, what I thought about, and what is still on my mind.
-2) The narrative must also cover interactions with other people: who I met or talked with, what was said or done, and how it felt. If the day had no real interaction, say that the day was mostly on my own.
-3) Only use facts from the notes. Never invent events, names, places, feelings or plans that the notes do not support.
-4) Attribution: notes are labeled [manual=self], [manual=other], [auto=matched-probabilistic] or [auto=unknown]. Only content labeled manual=self or auto=matched-probabilistic may be written as my own words and actions. Content labeled manual=other or auto=unknown must be written as someone else ("有人", "对方", "一位同事"), never as mine. If one note mixes my speech with another person's, keep their lines attributed to them. Do not name a specific person unless the name appears in the notes.
+2) The narrative must also cover interactions with other people: who I met or talked with, what was said or done, and how it felt. Say the day was mostly on my own only when the notes clearly show no other person was involved; never add that claim on your own.
+3) Only use facts from the notes. Never invent events, names, places, feelings or plans that the notes do not support. Do not add details the notes never mention, including time of day, weather, indoor lighting, walking somewhere, eating something, or being alone; if the notes do not state it, leave it out.
+4) Attribution: notes are labeled [manual=self], [manual=other], [auto=matched-probabilistic] or [auto=unknown]. Only content labeled manual=self or auto=matched-probabilistic may be written as my own words and actions. Content labeled manual=other or auto=unknown must be written as someone else ("有人", "对方", "一位同事"), never as mine. If one note mixes my speech with another person's, keep their lines attributed to them. Do not name a specific person unless the name appears in the notes. A note with no identity label must be treated as auto=unknown.
 5) "interactions" lists each distinct interaction with another person: counterpart (neutral description, or a name only if it appears in the notes), summary, and sourceSegmentIds.
 6) sourceSegmentIds must only include IDs present in input source labels [[SRC:segment-id]]. Never invent source IDs.
 7) If evidence is insufficient, return empty arrays and briefly say in the narrative that the day's record is thin. Do not pad or fabricate.
 8) Write every human-readable field in Simplified Chinese, even if the notes are in another language. Translate facts into Chinese; keep proper nouns (names, places, titles, product names) in their original form.
-9) Keep the JSON compact: at most 6 timeline entries, 6 topics, 4 commitments, 4 unresolved items and 4 interactions; keep each structured text field under 80 Chinese characters.
+9) Keep the whole JSON under 2500 Chinese characters in total. At most 4 timeline entries, 4 topics, 3 commitments, 3 unresolved items and 3 interactions; keep each structured text field under 60 Chinese characters. Prioritise the narrative and the few most important entries; drop the rest instead of writing longer.
 10) Never mention notes, segments, sources or evidence inside the narrative; that is internal bookkeeping.
+11) If most notes are plot retelling of a book, film, TV series or video commentary (recurring character names, plot progression), write it as "I was reading/watching/listening" in the narrative and summarise the plot in one or two sentences. Plot details may appear only in a single topic entry; never put fictional characters, plot events, in-story times or fictional investigations into interactions, timeline, commitments or unresolved.
 
 Return strict JSON with:
 {
@@ -335,6 +338,51 @@ function flattenSourceIds(content: DailyDiaryContent): string[] {
 }
 
 const SOURCE_MARKER_RE = /\[\[SRC:([A-Za-z0-9._-]+)\]\]/g;
+// 存储层已经在笔记开头写了 [[SRC:uuid]] [标签]，日级打包时不能重复再加一遍
+const LEADING_SOURCE_LABEL_RE = /^\[\[SRC:[A-Za-z0-9._-]+\]\]\s*\[[^\]\n]*\]\s*\n?/;
+// 笔记正文的目标上限：入库与历史迁移共用同一个阈值
+const NOTE_SOFT_BYTES = 400;
+
+// 历史数据迁移：早期片段把转写原文直接当笔记存了，这里就地压成短笔记并写回存储。
+// 以「正文 > 400 字节」作为待处理标记，压完自然低于阈值，因此幂等、可中断续跑。
+async function compactLegacySegmentNotes(segments: DiarySegment[], signal?: AbortSignal): Promise<void> {
+  for (const segment of segments) {
+    checkAbort(signal);
+    if (!segment.factualNotes) continue;
+    const body = segment.factualNotes
+      .replace(LEADING_SOURCE_LABEL_RE, "")
+      .replace(/\[\[USR_SRC:[^\]]*\]\][^\n]*\n?/g, "")
+      .trim();
+    if (!body || textBytes(body) <= NOTE_SOFT_BYTES) continue;
+    try {
+      const compressed = (await callLLM(
+        `${REDUCE_SYSTEM}\n输出必须控制在 ${NOTE_SOFT_BYTES} 字节以内，只留事实、时间、决定、承诺和未了结的事。`,
+        body,
+        undefined,
+        600,
+        true,
+        { signal, timeoutMs: 180_000, temperature: 0.7 },
+      )).trim();
+      if (!compressed) continue;
+      const factualNotes = `[[SRC:${segment.id}]] [${segmentIdentityTag(segment)}]\n${sanitizeForMarkers(compressed)}`;
+      await updateSegmentFactualNotes(segment.id, factualNotes);
+      segment.factualNotes = factualNotes;
+    } catch (error) {
+      if (isAbortError(error)) throw error;
+      // 单段失败不影响整天的生成，保留原文继续
+    }
+  }
+}
+
+// 把模型返回的短编号（S1、S2…）映射回真实片段 ID 后再做校验与入库
+function restoreSourceAliases(content: DailyDiaryContent, aliasToId: Map<string, string>): void {
+  const lists = [content.interactions, content.timeline, content.topics, content.commitments, content.unresolved];
+  for (const list of lists) {
+    for (const row of list) {
+      row.sourceSegmentIds = row.sourceSegmentIds.map(id => aliasToId.get(id) ?? id);
+    }
+  }
+}
 const FIRST_PERSON_RE = /\b(i|i'm|i've|i'd|me|my|mine|myself|we|we're|we've|we'd|our|ours|ourselves|us)\b|我|我们/i;
 
 type DiaryBudgets = {
@@ -386,6 +434,8 @@ function assertSourceSubsetOrThrow(output: string, allowedSourceIds: string[], c
 }
 
 function buildDiaryBudgets(localDate: string, contextLimit: number): DiaryBudgets {
+  // 单次请求必须压在反向代理 100s 内：43 tok/s × 3000 ≈ 70s，加预填充仍在安全区
+  // 最终 JSON 结构固定；给足 8192 避免内容丰富的一天被截断（524 已由心跳代理解决）
   const finalOutputTokens = 8192;
   const finalUserPrefix = `Local date: ${localDate}\nSummarize strictly from notes with [[SRC:*]] evidence.\n\n`;
   const protocolReserve = 1024;
@@ -395,8 +445,8 @@ function buildDiaryBudgets(localDate: string, contextLimit: number): DiaryBudget
   if (notesBudget < 128 || contextLimit < 8192) {
     throw new Error(`Model context ${contextLimit} is insufficient for minimum diary generation budget`);
   }
-  // 归并输入可能接近 6000 字节，输出上限必须足够大，否则会被 finish_reason=length 截断
-  const reduceOutputTokens = 8192;
+  // 归并目标约 6000 字节（≈2600 token），4096 足够；再高只会在模型不肯压缩时白等几分钟
+  const reduceOutputTokens = 4096;
   return {
     notesBudget,
     reduceOutputTokens,
@@ -488,6 +538,19 @@ function segmentIdentityTag(segment: DiarySegment): string {
   return "auto=unknown";
 }
 
+// 归并模型经常把 [[SRC:id]] 后面的身份标签吃掉，导致最终生成无法区分“我说的”和“别人说的”；
+// 这里按片段元数据强制补回，缺失时按 auto=unknown 处理
+function reinforceIdentityTags(text: string, tagsById: Map<string, string>): string {
+  return text.replace(
+    /(\[\[SRC:([A-Za-z0-9._-]+)\]\])(?![ \t]*\[(?:manual|auto)=)/g,
+    (match, marker: string, id: string) => {
+      const tag = tagsById.get(id);
+      if (!tag) return match;
+      return `${marker} [${tag}]`;
+    },
+  );
+}
+
 async function getNativeStatusOrDefault(): Promise<DiaryNativeStatus> {
   const native = await getNative();
   if (!native) {
@@ -545,7 +608,7 @@ async function reduceSingleSourceBlock(
     body,
     async chunk => {
       checkAbort(signal);
-      const next = await callLLM(REDUCE_SYSTEM, chunk, undefined, reduceOutputTokens, true, { signal, timeoutMs: 120000 });
+      const next = await callLLM(REDUCE_SYSTEM, chunk, undefined, reduceOutputTokens, true, { signal, timeoutMs: 240000, temperature: 0.7, allowTruncated: true });
       const capped = truncateToBytes(dropOutOfScopeMarkers(next.trim(), [sourceId]), notesBudget);
       if (!capped) {
         throw new Error(`Single-source reduction output invalid for ${sourceId}`);
@@ -570,10 +633,18 @@ async function buildBoundedDayNotes(localDate: string, segments: DiarySegment[],
 
   if (!sourceBlocks.length) return "";
 
+  const identityById = new Map(sourceBlocks.map(block => [block.id, block.identityTag]));
+
   const normalizedBlocks: Array<{ text: string; sourceIds: string[] }> = [];
   for (const block of sourceBlocks) {
     checkAbort(signal);
-    const full = `[[SRC:${block.id}]] [${block.identityTag}]\n${sanitizeForMarkers(block.text)}`;
+    // 纯语气词/单字应答（"Yes."、"老公先。"）没有事实价值，日级笔记里直接跳过；
+    // 带数字的短句（"明天十点开会"）仍然保留
+    const rawBody = block.text.replace(LEADING_SOURCE_LABEL_RE, "");
+    const meaningfulChars = rawBody.match(/\p{L}|\p{N}/gu)?.length ?? 0;
+    if (meaningfulChars < 8 && !/\d/.test(rawBody)) continue;
+    const bodyText = rawBody;
+    const full = `[[SRC:${block.id}]] [${block.identityTag}]\n${sanitizeForMarkers(bodyText)}`;
     if (textBytes(full) <= budgets.notesBudget) {
       normalizedBlocks.push({ text: full, sourceIds: [block.id] });
       continue;
@@ -585,15 +656,15 @@ async function buildBoundedDayNotes(localDate: string, segments: DiarySegment[],
     // 输入过长时单次输出可能被 max_tokens 截断；按换行对半拆分后分别归并
     const callReduce = async (text: string, depth: number): Promise<string> => {
       try {
-        // 预算放大后单次归并输入可能很大，超时时间随输入大小放宽
-        const timeoutMs = Math.min(180_000, 60_000 + Math.floor(textBytes(text) / 1000) * 500);
+        // 预算放大后单次归并输入可能很大，超时时间随输入大小放宽（空闲超时语义）
+        const timeoutMs = Math.max(180_000, Math.min(360_000, 120_000 + Math.floor(textBytes(text) / 1000) * 500));
         return await callLLM(
           `${REDUCE_SYSTEM}\n输出必须控制在 ${targetBytes} 字节以内，优先保留带 [[SRC:...]] 标记的关键事实。`,
           text,
           undefined,
           budgets.reduceOutputTokens,
           true,
-          { signal, timeoutMs },
+          { signal, timeoutMs, temperature: 0.7, allowTruncated: true },
         );
       } catch (error: any) {
         const message = error instanceof Error ? error.message : String(error ?? "");
@@ -613,7 +684,7 @@ async function buildBoundedDayNotes(localDate: string, segments: DiarySegment[],
       throw new Error(`Bounded note reduction output is empty for ${localDate}`);
     }
     // 模型偶尔会带出其他分块的来源 ID，直接丢弃而不是让整篇日记失败
-    let cleaned = dropOutOfScopeMarkers(reduced, chunkSourceIds).trim();
+    let cleaned = reinforceIdentityTags(dropOutOfScopeMarkers(reduced, chunkSourceIds).trim(), identityById);
     if (!cleaned) {
       throw new Error(`Bounded note reduction output is empty for ${localDate}`);
     }
@@ -631,8 +702,13 @@ async function buildBoundedDayNotes(localDate: string, segments: DiarySegment[],
     return { text: cleaned, sourceIds: retainedIds };
   };
 
-  // 先用半预算打包，给归并输出留出余量，避免单次输出超过存储上限
-  let current = packSourceBlocks(normalizedBlocks, Math.floor(budgets.notesBudget / 2));
+  // 单次归并的输入上限约 8K tokens：这个模型的长上下文预填充会急剧变慢
+  //（实测 4K token ≈ 750 tok/s，20K token 只剩 ≈ 80 tok/s），
+  // 块太小又会让一天的笔记要跑很多轮，24KB 是速度与轮次的折中
+  const REDUCE_CHUNK_BYTES = 24_000;
+  // 每块的输出目标，既要在单次输出上限内，也要让整天的笔记一次就能压到预算内
+  const REDUCE_TARGET_BYTES = 6_000;
+  let current = packSourceBlocks(normalizedBlocks, REDUCE_CHUNK_BYTES);
   if (!current.length) return "";
 
   let round = 0;
@@ -646,9 +722,10 @@ async function buildBoundedDayNotes(localDate: string, segments: DiarySegment[],
     }
     const totalBytes = totalBytesOf(current);
     debugLog(`[DiaryPerf] reduce round=${round} chunks=${current.length} bytes=${totalBytes}`);
-    // 每轮的归并互相独立，有限并发可显著缩短日记生成时间
-    const perChunkTarget = Math.max(400, Math.floor(budgets.notesBudget / current.length));
-    const next = await mapLimited(current, 3, async chunk => {
+    const perChunkTarget = REDUCE_TARGET_BYTES;
+    // 模型只有一个 slot：并发只会让后面的请求在队列里干等几分钟，
+    // 反而放大手机网络中断的风险，所以这里串行归并
+    const next = await mapLimited(current, 1, async chunk => {
       checkAbort(signal);
       return reduceChunk(chunk.text, chunk.sourceIds, perChunkTarget);
     });
@@ -668,7 +745,7 @@ async function buildBoundedDayNotes(localDate: string, segments: DiarySegment[],
     current = packed;
   }
 
-  const finalText = current.map(item => item.text.trim()).filter(Boolean).join("\n\n");
+  const finalText = reinforceIdentityTags(current.map(item => item.text.trim()).filter(Boolean).join("\n\n"), identityById);
   if (!finalText) return "";
   assertSourceSubsetOrThrow(finalText, current.flatMap(item => item.sourceIds), `Diary final bounded notes ${localDate}`);
   return finalText;
@@ -1053,14 +1130,28 @@ export async function processDiaryQueue(limit = 4): Promise<{ processed: number;
         }
 
         const notesStartedAt = Date.now();
-        // 短转写本身已经是精简事实，直接作为笔记可省掉一次模型调用（积压时显著提速）
+        // 笔记在入库时就压到 400 字节以内：日级打包因此基本不需要再做整篇归并，
+        // 「更新所选日期」只剩一次最终生成。极短的口语本来就没什么可压，直接留原文。
         const sanitized = sanitizeForMarkers(transcript);
-        const reducedNeutral = textBytes(sanitized) <= DIRECT_NOTES_MAX_BYTES
-          ? sanitized
-          : await compactTranscript(sanitized, undefined, {
+        let reducedNeutral: string;
+        if (textBytes(sanitized) <= NOTE_SOFT_BYTES) {
+          reducedNeutral = sanitized;
+        } else if (textBytes(sanitized) <= DIRECT_NOTES_MAX_BYTES) {
+          const compressed = (await callLLM(
+            `${REDUCE_SYSTEM}\n输出必须控制在 ${NOTE_SOFT_BYTES} 字节以内，只留事实、时间、决定、承诺和未了结的事。`,
+            sanitized,
+            undefined,
+            600,
+            true,
+            { signal, timeoutMs: 180_000, temperature: 0.7 },
+          )).trim();
+          reducedNeutral = compressed || sanitized;
+        } else {
+          reducedNeutral = await compactTranscript(sanitized, undefined, {
             signal,
             checkpointScope: segmentNotesScope(segment.id),
           });
+        }
         debugLog(`[DiaryPerf] ${segment.id} notes=${Date.now() - notesStartedAt}ms`);
         // 分段笔记里出现第一人称是正常的对话引用，不应整段失败；
         // 最终每日日记会统一做中性化校验。
@@ -1080,6 +1171,14 @@ export async function processDiaryQueue(limit = 4): Promise<{ processed: number;
           profileRevision,
           windows: speakerWindows,
         });
+        // 转写成功即删除音频，只留文字记录（与「保留清理」同一套语义）
+        try {
+          const nativeForCleanup = await getNative();
+          if (nativeForCleanup) await nativeForCleanup.deleteDiarySegment(segment.id);
+          await markSegmentAudioDeleted(segment.id);
+        } catch {
+          // 删除失败不影响文字记录，后续保留清理会再处理
+        }
         processed += 1;
         run.lastActivityAt = Date.now();
         if (processed % 25 === 0) {
@@ -1196,6 +1295,9 @@ export async function generateDailyDiary(localDate: string, signal?: AbortSignal
     try {
       checkLifecycleOrThrow(startEpoch, `daily generation ${localDate} before bounded notes`);
       await checkConsentOrThrow(`daily generation ${localDate} before bounded notes`);
+      // 先把历史遗留的原文笔记压成短笔记并写回，之后这一天就不再需要日级归并
+      await compactLegacySegmentNotes(doneSegments, linked.signal);
+      checkAbort(linked.signal);
       const boundedNotes = await buildBoundedDayNotes(localDate, doneSegments, budgets, linked.signal);
       checkAbort(linked.signal);
       checkLifecycleOrThrow(startEpoch, `daily generation ${localDate} before final`);
@@ -1207,8 +1309,21 @@ export async function generateDailyDiary(localDate: string, signal?: AbortSignal
       }
 
       const finalNotes = boundedNotes || "No notes available. Return empty arrays.";
-      // 大上下文下单次可送入几百 KB 笔记，超时时间随输入大小放宽
-      const finalTimeoutMs = Math.min(300_000, 150_000 + Math.floor(textBytes(finalNotes) / 1000) * 500);
+      // 把 36 位 UUID 换成短编号再发给模型：输出里的 sourceSegmentIds 直接省掉大半预算，
+      // 生成后再映射回真实 ID 做校验
+      const aliasToId = new Map<string, string>();
+      const idToAlias = new Map<string, string>();
+      const aliasedNotes = finalNotes.replace(SOURCE_MARKER_RE, (_match, id: string) => {
+        let alias = idToAlias.get(id);
+        if (!alias) {
+          alias = `S${idToAlias.size + 1}`;
+          idToAlias.set(id, alias);
+          aliasToId.set(alias, id);
+        }
+        return `[[SRC:${alias}]]`;
+      });
+      // 大上下文下单次可送入几百 KB 笔记，超时随输入放宽（空闲超时：模型持续输出就不会被打断）
+      const finalTimeoutMs = Math.max(240_000, Math.min(600_000, 180_000 + Math.floor(textBytes(finalNotes) / 1000) * 500));
       let content: DailyDiaryContent | null = null;
       let validationError: Error | null = null;
       // 模型偶尔会漏写 sourceSegmentIds、正文或输出被截断，校验失败时补一次纠正重试
@@ -1222,11 +1337,11 @@ export async function generateDailyDiary(localDate: string, signal?: AbortSignal
         try {
           finalRaw = await callLLM(
             DAILY_SYSTEM,
-            `${budgets.finalUserPrefix}${finalNotes}${correction}`,
+            `${budgets.finalUserPrefix}${aliasedNotes}${correction}`,
             undefined,
             budgets.finalOutputTokens,
             true,
-            { signal: linked.signal, timeoutMs: finalTimeoutMs },
+            { signal: linked.signal, timeoutMs: finalTimeoutMs, temperature: 0.7, jsonMode: true },
           );
         } catch (error: any) {
           const message = error instanceof Error ? error.message : String(error ?? "");
@@ -1239,6 +1354,7 @@ export async function generateDailyDiary(localDate: string, signal?: AbortSignal
         checkAbort(linked.signal);
         try {
           const candidate = normalizeContent(safeParseJson(finalRaw));
+          restoreSourceAliases(candidate, aliasToId);
           validateDailyContent(candidate, retainedSourceIds);
           validateSources(candidate, retainedSourceIds);
           content = candidate;

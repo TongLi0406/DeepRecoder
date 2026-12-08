@@ -23,6 +23,7 @@ import {
   getDiaryRuntimeStatus,
   getRetentionPlan,
   handleDiaryForeground,
+  initDiaryService,
   listDiaryDays,
   listSegmentsForDate,
   pauseDiaryCapture,
@@ -164,6 +165,9 @@ export default function DiaryScreen({ settingsOnly = false }: { settingsOnly?: b
   const [enrollElapsed, setEnrollElapsed] = useState(0);
   const enrollStartedAtRef = useRef<number | null>(null);
   const autoFinishEnrollRef = useRef(false);
+  // 刷新时保留用户手动选中的日期，避免轮询把选择重置回最新一天
+  const selectedDateRef = useRef("");
+  const diaryInitRef = useRef(false);
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
 
   // 声纹录入计时，用于提示“建议 15 秒以上”
@@ -206,8 +210,10 @@ export default function DiaryScreen({ settingsOnly = false }: { settingsOnly?: b
     setStatus(nextStatus);
     setDays(nextDays);
 
-    const nextDate = dateHint ?? (selectedDate || nextDays[0]?.localDate || new Date().toLocaleDateString("en-CA"));
+    const current = selectedDateRef.current;
+    const nextDate = dateHint ?? (current || nextDays[0]?.localDate || new Date().toLocaleDateString("en-CA"));
     setSelectedDate(nextDate);
+    selectedDateRef.current = nextDate;
     if (nextDate) {
       setSegments(await listSegmentsForDate(nextDate));
     } else {
@@ -225,19 +231,24 @@ export default function DiaryScreen({ settingsOnly = false }: { settingsOnly?: b
       setMessage(error?.message ?? "操作失败");
     } finally {
       setBusy(false);
-      await refreshAll().catch(error => setMessage(error?.message ?? "刷新日记状态失败"));
+      await refreshAll(selectedDateRef.current || undefined).catch(error => setMessage(error?.message ?? "刷新日记状态失败"));
     }
   }
 
   useFocusEffect(useCallback(() => {
-    refreshAll().catch(error => setMessage(error?.message ?? "加载日记状态失败"));
+    // 首次进入时恢复上次被中断的“生成中/转写中”状态，否则这些天会永远卡住
+    const boot = diaryInitRef.current ? Promise.resolve() : initDiaryService().catch(() => {});
+    diaryInitRef.current = true;
+    boot
+      .then(() => refreshAll())
+      .catch(error => setMessage(error?.message ?? "加载日记状态失败"));
   }, []));
 
   // 回到前台时主动刷新一次：后台定时触发的处理不会通知本页，避免界面停在旧计数
   useEffect(() => {
     const sub = AppState.addEventListener("change", state => {
       if (state === "active") {
-        refreshAll().catch(() => {});
+        refreshAll(selectedDateRef.current || undefined).catch(() => {});
       }
     });
     return () => sub.remove();
@@ -247,7 +258,7 @@ export default function DiaryScreen({ settingsOnly = false }: { settingsOnly?: b
   useEffect(() => {
     if (!status?.processingActive && !draining) return;
     const id = setInterval(() => {
-      refreshAll().catch(() => {});
+      refreshAll(selectedDateRef.current || undefined).catch(() => {});
     }, 5000);
     return () => clearInterval(id);
   }, [status?.processingActive, draining]);
@@ -268,7 +279,7 @@ export default function DiaryScreen({ settingsOnly = false }: { settingsOnly?: b
   useEffect(() => {
     if (!anyGenerating) return;
     const id = setInterval(() => {
-      refreshAll().catch(() => {});
+      refreshAll(selectedDateRef.current || undefined).catch(() => {});
     }, 3000);
     return () => clearInterval(id);
   }, [anyGenerating]);
@@ -530,6 +541,7 @@ export default function DiaryScreen({ settingsOnly = false }: { settingsOnly?: b
           {days.map(day => (
             <Pressable accessibilityRole="tab" accessibilityState={{ selected: day.localDate === selectedDate }} key={day.localDate} style={[styles.dayPill, day.localDate === selectedDate ? styles.dayPillActive : null]} onPress={() => {
               setSelectedDate(day.localDate);
+              selectedDateRef.current = day.localDate;
               setShowDetails(false);
               listSegmentsForDate(day.localDate).then(setSegments).catch(() => {});
             }}>

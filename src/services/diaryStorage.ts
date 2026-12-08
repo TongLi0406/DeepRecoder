@@ -974,6 +974,22 @@ export async function markSegmentsAudioDeleted(segmentIds: string[]): Promise<vo
   }
 }
 
+// 只改写笔记正文，不动转写原文、说话人与状态
+export async function updateSegmentFactualNotes(id: string, factualNotes: string): Promise<void> {
+  if (Platform.OS === "web") {
+    const segment = memory.segments.get(id);
+    if (segment) memory.segments.set(id, { ...segment, factualNotes, updatedAt: nowIso() });
+    return;
+  }
+  const db = await getNativeDb();
+  await db.runAsync(
+    "UPDATE diary_segments SET factual_notes = ?, updated_at = ? WHERE id = ?",
+    factualNotes,
+    nowIso(),
+    id,
+  );
+}
+
 export async function clearAutoSpeakerEvidence(): Promise<{ localDates: string[]; segmentIds: string[] }> {
   if (Platform.OS === "web") {
     const localDates = new Set<string>();
